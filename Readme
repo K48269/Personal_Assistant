@@ -1,0 +1,112 @@
+# Ollama Agentic CLI
+
+A command-line agent powered by a local LLM via [Ollama](https://ollama.com). It converts natural-language requests into shell commands, executes them safely, and returns the result — no cloud API, no data leaving your machine.
+
+> **Status:** Tested and working on Windows. Linux support is in progress.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    A[User types request] --> B[OS Detection<br/>platform.system]
+    B --> C[Send to Ollama local LLM<br/>with run_command tool schema]
+    C --> D{Model returns<br/>tool call?}
+    D -- No --> E[Print model's<br/>plain-text answer]
+    D -- Yes --> F[Extract command]
+    F --> G{Blocked pattern?<br/>iex / DownloadString / curl-pipe-bash}
+    G -- Yes --> H[Refuse - no execution]
+    G -- No --> I[Run command as<br/>normal user]
+    I --> J{Output shows<br/>permission error?}
+    J -- No --> K[Return output to user]
+    J -- Yes --> L{User approves<br/>elevation?}
+    L -- No --> M[Command declined]
+    L -- Yes --> N[Re-run elevated<br/>UAC / sudo]
+    N --> O[Read output from<br/>redirected temp file]
+    O --> K
+    E --> P[Loop back for<br/>next request]
+    K --> P
+    H --> P
+    M --> P
+```
+
+## How it works
+
+1. **OS Detection** — Python's `platform` module determines the shell to target (PowerShell or bash).
+2. **Command Generation** — the user's request is sent to a local Ollama model (e.g. `llama3.1`) with a `run_command` tool definition. The model either answers directly or returns a structured tool call containing the command to run.
+3. **Safety Check** — the generated command is scanned against a blocklist of remote-code-execution patterns before anything else happens.
+4. **Execution (normal first)** — the command runs as the current user via a temporary script file.
+5. **Elevation only on real failure** — if the output indicates a permissions/access-denied error, the agent asks for approval to re-run the same command elevated, capturing output from the elevated process via a redirected temp file.
+6. **Loop** — the agent keeps prompting for new requests until you type `exit` or `quit`.
+
+## Requirements
+
+- Python 3.9+
+- [Ollama](https://ollama.com) installed and running locally
+- A tool-calling-capable model, e.g.:
+  ```bash
+  ollama pull llama3.1
+  ```
+- Python package:
+  ```bash
+  pip install ollama
+  ```
+- **Windows:** [Chocolatey](https://chocolatey.org/install) recommended for software installs
+- **Linux:** `sudo` access for elevated operations (in progress)
+
+## Usage
+
+```bash
+python agent.py
+```
+
+Example session:
+```
+Agent ready on windows. Type 'exit' to stop.
+Commands run as a normal user first; elevation is only requested if one actually fails on permissions.
+
+What are you looking for? > what's today's date
+
+Running command:
+Get-Date
+
+Output:
+Tuesday, July 28, 2026 ...
+
+What are you looking for? > install terraform using chocolatey
+
+Running command:
+choco install -y terraform
+
+This command failed without admin rights:
+   choco install -y terraform
+It looks like it needs administrator privileges to succeed.
+Re-run this command as Administrator? (y/n): y
+
+Output:
+terraform v1.15.8 installed successfully.
+
+What are you looking for? > exit
+Goodbye!
+```
+
+## Safety design
+
+| Risk | Mitigation |
+|---|---|
+| LLM generates a destructive command | Every command is shown to the user before execution |
+| LLM reaches for a download-and-execute pattern (`iex`, `DownloadString`) | Hard-blocked at the code level — never runs, no approval path exists |
+| Command silently requires admin rights | Detected from actual failure output, not guessed upfront; elevation is a separate, explicit approval step |
+| Elevated process needs to return output | Output is redirected to a temp file and read back after the elevated process completes, since elevated child processes can't pipe stdout directly |
+
+## Currently being improved
+
+- [ ] Linux support — permission-failure detection and elevation flow (`sudo`) still being tested
+- [ ] Feed command output back into the model for multi-turn reasoning (e.g. "check disk space, then clean up if it's low")
+- [ ] Command whitelisting/allowlist mode for stricter environments
+- [ ] Logging of all commands + outputs for auditability
+- [ ] Optional dry-run mode (show command without executing)
+- [ ] Multi-command chaining within a single user request
+
+## Disclaimer
+
+This agent executes real shell commands, including admin-level ones, based on LLM-generated output. Review the safety design above before relying on it beyond personal/experimental use.
